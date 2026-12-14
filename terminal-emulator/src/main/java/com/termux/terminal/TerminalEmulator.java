@@ -3011,7 +3011,7 @@ public final class TerminalEmulator {
         // A new command received while image data chunks of a previous command are still being
         // received means that the previous upload must be aborted.
         if (mKittyGraphics != null && mKittyGraphics.isReadingChunks() &&
-            !TerminalKittyGraphics.isChunkContinuation(apcCommand)) {
+            !mKittyGraphics.isChunkContinuationOf(apcCommand)) {
             Logger.logWarn(mClient, LOG_TAG, "Aborting incomplete kitty graphics image data upload");
             mKittyGraphics = null;
         }
@@ -3147,6 +3147,14 @@ public final class TerminalEmulator {
             format != TerminalKittyGraphics.FORMAT_PNG) {
             sendKittyGraphicsResponse(graphics, TerminalKittyGraphics.RESPONSE_EINVAL +
                 ":Unsupported image format " + format);
+            return;
+        }
+
+        // kitty loads the image of a query without storing it, so that clients can check whether
+        // the terminal can read the data, like ranger and others do to check whether a file path
+        // that they send is on a filesystem that the terminal can read, which it cannot over ssh.
+        if (graphics.hasImageData() && !graphics.decodeImage()) {
+            sendKittyGraphicsResponse(graphics, graphics.getError());
             return;
         }
 

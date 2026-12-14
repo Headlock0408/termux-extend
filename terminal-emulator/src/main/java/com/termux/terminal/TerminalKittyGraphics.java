@@ -485,6 +485,42 @@ public class TerminalKittyGraphics {
         return mIsReadingChunks;
     }
 
+    /** Whether any image data has been received for the command. */
+    public boolean hasImageData() {
+        return mEncodedData.length() > 0;
+    }
+
+    /**
+     * Whether a command is the next chunk of the image data being received by this command.
+     *
+     * A chunk should only contain the `m` and optionally `q` keys, but some clients, like ranger,
+     * repeat all the keys of the first chunk in every chunk, which kitty accepts. Such a chunk is
+     * also a continuation if it has the `m` key and the same image id and number as this command.
+     */
+    public boolean isChunkContinuationOf(@NonNull String apcCommand) {
+        if (isChunkContinuation(apcCommand)) return true;
+        if (apcCommand.length() < 1 || apcCommand.charAt(0) != APC_IDENTIFIER) return false;
+
+        int payloadStartIndex = apcCommand.indexOf(';');
+        String controlData = payloadStartIndex < 0 ? apcCommand.substring(1) : apcCommand.substring(1, payloadStartIndex);
+
+        boolean hasMoreKey = false;
+        String imageId = null;
+        String imageNumber = null;
+        for (String pair : controlData.split(",")) {
+            if (pair.length() < 2 || pair.charAt(1) != '=') continue;
+            char key = pair.charAt(0);
+            String value = pair.substring(2);
+            if (key == 'm') hasMoreKey = true;
+            else if (key == 'i') imageId = value;
+            else if (key == 'I') imageNumber = value;
+        }
+
+        return hasMoreKey &&
+            String.valueOf(mImageId).equals(imageId == null ? "0" : imageId) &&
+            String.valueOf(mImageNumber).equals(imageNumber == null ? "0" : imageNumber);
+    }
+
 
 
     /**
@@ -609,9 +645,9 @@ public class TerminalKittyGraphics {
                 mHasMoreChunks = parseInt(value, "m", 0) != 0;
             } else if (key == 'q') {
                 mQuiet = parseInt(value, "q", 0);
-            } else {
-                return setError(RESPONSE_EINVAL, "Only the \"m\" and \"q\" keys are allowed for an image data chunk, but found \"" + key + "\"");
             }
+            // Other keys repeated from the first chunk are ignored, as kitty does, see
+            // isChunkContinuationOf().
 
             index = valueEndIndex + 1;
         }
