@@ -854,17 +854,64 @@ public class TerminalKittyGraphics {
         }
     }
 
+    /**
+     * Decode `base64` encoded data that was collected from one or more chunks.
+     *
+     * Some clients, like chafa `1.8`, encode each chunk on its own, so every chunk ends
+     * with its own `=` padding and the collected data has padding in the middle, which
+     * {@link Base64#decode(String, int)} rejects. kitty decodes each chunk on its own, so such data
+     * is valid. Since the chunk boundaries are not kept, the data is split after each run of `=`
+     * padding instead, as padding can only end an encoded unit, and each segment is decoded on its
+     * own. Data without padding in the middle is decoded as a single segment, as before.
+     *
+     * The length of `base64` encoded data must be a multiple of 4, but the last chunk of a chunked
+     * image may be missing the trailing padding, so it is added if required.
+     */
+    @NonNull
+    private static byte[] decodeBase64Chunks(@NonNull String encodedData) {
+        int length = encodedData.length();
+        int firstPaddingIndex = encodedData.indexOf('=');
+
+        // No padding, or padding only at the end, as for data from a single encoder.
+        int paddingEndIndex = firstPaddingIndex;
+        while (paddingEndIndex >= 0 && paddingEndIndex < length && encodedData.charAt(paddingEndIndex) == '=')
+            paddingEndIndex++;
+        if (firstPaddingIndex < 0 || paddingEndIndex == length)
+            return decodeBase64Segment(encodedData);
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream(length / 4 * 3);
+        int start = 0;
+        int index = firstPaddingIndex;
+        while (index >= 0) {
+            int end = index;
+            while (end < length && encodedData.charAt(end) == '=') end++;
+            byte[] segment = decodeBase64Segment(encodedData.substring(start, end));
+            output.write(segment, 0, segment.length);
+            start = end;
+            index = encodedData.indexOf('=', start);
+        }
+
+        if (start < length) {
+            byte[] segment = decodeBase64Segment(encodedData.substring(start));
+            output.write(segment, 0, segment.length);
+        }
+
+        return output.toByteArray();
+    }
+
+    @NonNull
+    private static byte[] decodeBase64Segment(@NonNull String encodedData) {
+        int padding = encodedData.length() % 4;
+        if (padding > 0) encodedData = encodedData + "====".substring(padding);
+        return Base64.decode(encodedData, Base64.DEFAULT);
+    }
+
     @Nullable
     private byte[] decodeBase64ImageData() {
         String encodedData = mEncodedData.toString();
 
-        // The length of `base64` encoded data must be a multiple of 4, but the last chunk of a
-        // chunked image may be missing the trailing padding.
-        int padding = encodedData.length() % 4;
-        if (padding > 0) encodedData = encodedData + "====".substring(padding);
-
         try {
-            byte[] data = Base64.decode(encodedData, Base64.DEFAULT);
+            byte[] data = decodeBase64Chunks(encodedData);
             if (data == null || data.length < 1) {
                 setError(RESPONSE_EINVAL, "The decoded image data is not valid");
                 return null;
@@ -881,11 +928,8 @@ public class TerminalKittyGraphics {
     private String decodeBase64ImagePath() {
         String encodedPath = mEncodedData.toString();
 
-        int padding = encodedPath.length() % 4;
-        if (padding > 0) encodedPath = encodedPath + "====".substring(padding);
-
         try {
-            byte[] data = Base64.decode(encodedPath, Base64.DEFAULT);
+            byte[] data = decodeBase64Chunks(encodedPath);
             if (data == null || data.length < 1) {
                 setError(RESPONSE_EINVAL, "The decoded image file path is not valid");
                 return null;
