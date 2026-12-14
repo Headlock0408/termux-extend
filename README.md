@@ -38,13 +38,13 @@ The fork adds, on top of upstream: `108f11d5` (*rendering optimization*), a **ki
 
 - `APC ESC_G` images with actions `t`/`T`/`p`/`d`/`q`, PNG plus raw RGB/RGBA, chunked transfer (`m=1`), zlib (`o=z`) and file transfer (`t=f`/`t=t`).
 - Image numbers (`I=`), feature queries (`e=`), pixel offsets (`X`/`Y`), placement ids (`p=`) and usage hints (`N=`) are supported, as are all the delete specifiers and animations (`a=f` frames, `a=a` playback, `a=c` composition).
-- Off by default. Enable it in `~/.termux/termux.properties`:
+- On by default. Disable it in `~/.termux/termux.properties`:
 
   ```properties
-  kitty-graphics=true
+  kitty-graphics=false
   ```
 
-  then run `termux-reload-settings`. Works with `kitten icat`, `chafa --format kitty`, `timg --kitty`.
+  then run `termux-reload-settings`. Works with `kitten icat`, `chafa --format kitty`, `timg --kitty` and ranger.
 - Images use the same cell bitmap model as sixel, so they scroll with the text. Not implemented: unicode placeholders and z-index stacking.
 
 **Kitty keyboard protocol**

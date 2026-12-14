@@ -428,7 +428,6 @@ public final class TermuxPropertyConstants {
         KEY_ENFORCE_CHAR_BASED_INPUT,
         KEY_EXTRA_KEYS_TEXT_ALL_CAPS,
         KEY_HIDE_SOFT_KEYBOARD_ON_STARTUP,
-        KEY_KITTY_GRAPHICS,
         KEY_KITTY_KEYBOARD,
         KEY_RUN_TERMUX_AM_SOCKET_SERVER,
         KEY_TERMINAL_IME_COMPOSING,
@@ -496,6 +495,7 @@ public final class TermuxPropertyConstants {
      */
     public static final Set<String> TERMUX_DEFAULT_TRUE_BOOLEAN_BEHAVIOUR_PROPERTIES_LIST = new HashSet<>(Arrays.asList(
         KEY_EXTRA_KEYS_TEXT_ALL_CAPS,
+        KEY_KITTY_GRAPHICS,
         KEY_RUN_TERMUX_AM_SOCKET_SERVER
     ));
 
