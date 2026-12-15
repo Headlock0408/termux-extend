@@ -12,6 +12,7 @@ import android.os.Build;
 import com.termux.terminal.TerminalBitmap;
 import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalKittyPlaceholder;
 import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TextStyle;
 import com.termux.terminal.WcWidth;
@@ -60,6 +61,13 @@ public final class TerminalRenderer {
     /** Reused rects to prevent allocations when rendering a {@link TerminalBitmap}. */
     private final Rect mBitmapSrcRect = new Rect();
     private final RectF mBitmapDestRect = new RectF();
+
+    /** The reader of the kitty graphics protocol unicode placeholder cells, see {@link #renderKittyPlaceholders}. */
+    private final TerminalKittyPlaceholder mKittyPlaceholder = new TerminalKittyPlaceholder();
+    /** The paint for the images of the unicode placeholder cells, which are usually scaled. */
+    private final Paint mKittyPlaceholderPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** The char index after the cells drawn by the last {@link #renderKittyPlaceholders} call. */
+    private int mKittyPlaceholderEndIndex;
 
     /**
      * The text effects and state as last set on {@link #mTextPaint} by {@link #drawTextRun}, so that
@@ -141,6 +149,34 @@ public final class TerminalRenderer {
                 final int charsForCodePoint = charIsHighsurrogate ? 2 : 1;
                 final int codePoint = charIsHighsurrogate ? Character.toCodePoint(charAtIndex, line[currentCharIndex + 1]) : charAtIndex;
                 final long style = lineObject.getStyle(column);
+                final boolean isKittyPlaceholder = codePoint == TerminalKittyPlaceholder.PLACEHOLDER;
+                if (isKittyPlaceholder || TextStyle.isTerminalBitmap(style)) {
+                    // Draw the text run that was collected before the image cells, since a new run
+                    // is started after them.
+                    if (lastRunStartColumn >= 0 && column > lastRunStartColumn) {
+                        int cursorColor = lastRunInsideCursor ? mEmulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_CURSOR] : 0;
+                        boolean invertCursorTextColor = lastRunInsideCursor && cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
+                        drawTextRun(canvas, line, palette, heightOffset, lastRunStartColumn, column - lastRunStartColumn,
+                            lastRunStartIndex, currentCharIndex - lastRunStartIndex, measuredWidthForRun,
+                            cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection);
+                    }
+                }
+                if (isKittyPlaceholder) {
+                    // Draw the following placeholder cells of the same image row with a single
+                    // drawBitmap() call, like for a bitmap row below.
+                    final int cellsDrawn = renderKittyPlaceholders(mEmulator, canvas, lineObject, line, charsUsedInLine,
+                        column, currentCharIndex, heightOffset - mFontLineSpacing, palette, reverseVideo);
+                    column += cellsDrawn;
+                    currentCharIndex = mKittyPlaceholderEndIndex;
+                    measuredWidthForRun = 0.f;
+                    lastRunStyle = 0;
+                    lastRunInsideCursor = false;
+                    lastRunInsideSelection = false;
+                    lastRunStartColumn = column;
+                    lastRunStartIndex = currentCharIndex;
+                    lastRunWidthRatio = 0.f;
+                    continue;
+                }
                 if (TextStyle.isTerminalBitmap(style)) {
                     // Draw all the following cells of the bitmap row with a single drawBitmap() call
                     // instead of one call for each cell, which can mean thousands of drawing calls
@@ -425,6 +461,101 @@ public final class TerminalRenderer {
         mBitmapDestRect.set(left, top, left + cellsWide * mFontWidth, top + mFontLineSpacing);
         canvas.drawBitmap(bitmap, mBitmapSrcRect, mBitmapDestRect, null);
         return cellsWide;
+    }
+
+    /**
+     * Render the following kitty graphics protocol unicode placeholder cells of a row being
+     * iterated that display consecutive cells of the same image row, with a single call to
+     * {@link Canvas#drawBitmap(Bitmap, Rect, RectF, Paint)}.
+     *
+     * The image of the virtual placement is fit into the cells of the placement keeping its aspect
+     * ratio and centered, and the part of it that the cells cover is drawn by clipping to them.
+     * Placeholder cells without an image are drawn as blank cells.
+     *
+     * @param emulator The {@link TerminalEmulator} being rendered.
+     * @param canvas The {@link Canvas} to draw on.
+     * @param lineObject The {@link TerminalRow} being rendered.
+     * @param line The text of the row.
+     * @param charsUsedInLine The number of chars used in the text of the row.
+     * @param column The column of the placeholder cell being iterated.
+     * @param charIndex The index of the first char of the placeholder cell being iterated.
+     * @param rowTop The top y coordinate of the row being rendered.
+     * @param palette The current color palette.
+     * @param reverseVideo Whether the reverse video mode is enabled.
+     * @return The number of cells that were rendered and that the caller should skip, at least `1`.
+     * The index of the char after them is set in {@link #mKittyPlaceholderEndIndex}.
+     */
+    private int renderKittyPlaceholders(TerminalEmulator emulator, Canvas canvas, TerminalRow lineObject,
+                                        char[] line, int charsUsedInLine, int column, int charIndex,
+                                        float rowTop, int[] palette, boolean reverseVideo) {
+        final TerminalKittyPlaceholder reader = mKittyPlaceholder;
+        final long style = lineObject.getStyle(column);
+
+        reader.reset();
+        int index = reader.readCell(line, charIndex, charsUsedInLine, TextStyle.decodeForeColor(style));
+        if (index < 0) {
+            // Not possible, since the caller checked the code point, but skip the cell to be safe.
+            mKittyPlaceholderEndIndex = charIndex + 2;
+            return 1;
+        }
+
+        final int imageId = reader.getImageId();
+        final int imageRow = reader.getRow();
+        final int firstImageColumn = reader.getColumn();
+
+        int cells = 1;
+        while (column + cells < emulator.mColumns) {
+            final long cellStyle = lineObject.getStyle(column + cells);
+            final int nextIndex = reader.readCell(line, index, charsUsedInLine, TextStyle.decodeForeColor(cellStyle));
+            if (nextIndex < 0 || reader.getImageId() != imageId || reader.getRow() != imageRow ||
+                reader.getColumn() != firstImageColumn + cells) break;
+            index = nextIndex;
+            cells++;
+        }
+        mKittyPlaceholderEndIndex = index;
+
+        final float left = column * mFontWidth;
+        final float bottom = rowTop + mFontLineSpacing;
+
+        int backColor = TextStyle.decodeBackColor(style);
+        if ((backColor & 0xff000000) != 0xff000000) backColor = palette[backColor];
+        if (!reverseVideo && backColor != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
+            setPaintColor(backColor);
+            canvas.drawRect(left, rowTop, left + cells * mFontWidth, bottom, mTextPaint);
+        }
+
+        final TerminalEmulator.KittyVirtualPlacement placement = emulator.getKittyVirtualPlacement(imageId);
+        if (placement == null || imageRow >= placement.mRows || firstImageColumn >= placement.mColumns)
+            return cells;
+
+        final Bitmap bitmap = emulator.getKittyImageBitmap(imageId);
+        if (bitmap == null) return cells;
+
+        final int sourceX = Math.min(placement.mSourceX, bitmap.getWidth());
+        final int sourceY = Math.min(placement.mSourceY, bitmap.getHeight());
+        final int sourceWidth = Math.min(placement.mSourceWidth, bitmap.getWidth() - sourceX);
+        final int sourceHeight = Math.min(placement.mSourceHeight, bitmap.getHeight() - sourceY);
+        if (sourceWidth < 1 || sourceHeight < 1) return cells;
+
+        final float boxWidth = placement.mColumns * mFontWidth;
+        final float boxHeight = placement.mRows * mFontLineSpacing;
+        final float scale = Math.min(boxWidth / sourceWidth, boxHeight / sourceHeight);
+        final float imageWidth = sourceWidth * scale;
+        final float imageHeight = sourceHeight * scale;
+        final float imageLeft = left - firstImageColumn * mFontWidth + (boxWidth - imageWidth) / 2.f;
+        final float imageTop = rowTop - imageRow * mFontLineSpacing + (boxHeight - imageHeight) / 2.f;
+
+        // Only the cells within the placement display the image.
+        final int imageCells = Math.min(cells, placement.mColumns - firstImageColumn);
+
+        mBitmapSrcRect.set(sourceX, sourceY, sourceX + sourceWidth, sourceY + sourceHeight);
+        mBitmapDestRect.set(imageLeft, imageTop, imageLeft + imageWidth, imageTop + imageHeight);
+        canvas.save();
+        canvas.clipRect(left, rowTop, left + imageCells * mFontWidth, bottom);
+        canvas.drawBitmap(bitmap, mBitmapSrcRect, mBitmapDestRect, mKittyPlaceholderPaint);
+        canvas.restore();
+
+        return cells;
     }
 
     public float getFontWidth() {

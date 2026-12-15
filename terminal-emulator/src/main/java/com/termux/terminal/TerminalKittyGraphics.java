@@ -235,6 +235,14 @@ public class TerminalKittyGraphics {
     /** The `C` key, whether the cursor must not be moved after displaying the image. */
     private boolean mNoCursorMovement = false;
 
+    /**
+     * The `U` key, whether to create a virtual placement that is displayed by unicode placeholder
+     * characters printed by the client, instead of displaying the image at the cursor.
+     *
+     * - https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders
+     */
+    private boolean mUnicodePlaceholder = false;
+
     /** The `z` key, the vertical stacking order of the image, or the gap for animation frames. */
     private int mZIndex = 0;
 
@@ -376,6 +384,10 @@ public class TerminalKittyGraphics {
 
     public boolean isCursorMovementDisabled() {
         return mNoCursorMovement;
+    }
+
+    public boolean isUnicodePlaceholder() {
+        return mUnicodePlaceholder;
     }
 
     public int getZIndex() {
@@ -726,6 +738,9 @@ public class TerminalKittyGraphics {
             case 'C':
                 mNoCursorMovement = parseInt(value, "C", 0) != 0;
                 break;
+            case 'U':
+                mUnicodePlaceholder = parseInt(value, "U", 0) != 0;
+                break;
             case 'z':
                 mZIndex = parseInt(value, "z", 0);
                 break;
@@ -739,7 +754,7 @@ public class TerminalKittyGraphics {
                 mUsageHints = parseInt(value, "N", 0);
                 break;
             default:
-                // Keys like `U` (unicode placeholders) and `P`, `Q`, `H`, `V` (relative placements)
+                // Keys like `P`, `Q`, `H`, `V` (relative placements)
                 // are not supported and are ignored, as is allowed by the protocol.
                 break;
         }

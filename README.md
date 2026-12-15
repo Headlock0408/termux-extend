@@ -45,7 +45,15 @@ The fork adds, on top of upstream: `108f11d5` (*rendering optimization*), a **ki
   ```
 
   then run `termux-reload-settings`. Works with `kitten icat`, `chafa --format kitty`, `timg --kitty` and ranger.
-- Images use the same cell bitmap model as sixel, so they scroll with the text. Not implemented: unicode placeholders and z-index stacking.
+- Images use the same cell bitmap model as sixel, so they scroll with the text. Not implemented: z-index stacking.
+- Unicode placeholders (`U=1`) are supported, which is how images are displayed inside tmux: the image is placed virtually and drawn in the placeholder cells that the program prints, which tmux keeps and redraws like any other text. Requires tmux 3.3a or later with:
+
+  ```
+  set -g allow-passthrough on
+  set -as terminal-features ',xterm-256color:RGB'
+  ```
+
+  The `RGB` feature is required since the image id is encoded in a 24-bit foreground color. Works with ranger `1.9.4`+ (or the git version), yazi and `kitten icat --unicode-placeholder`.
 
 **Kitty keyboard protocol**
 

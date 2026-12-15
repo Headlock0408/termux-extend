@@ -412,6 +412,12 @@ public final class TerminalEmulator {
     /** The placements of the images transmitted by the kitty graphics protocol on the screen. */
     private final ArrayList<KittyPlacement> mKittyPlacements = new ArrayList<>();
 
+    /**
+     * The map for image id to the virtual placement of the image, which is displayed by the unicode
+     * placeholder characters that the client prints, see {@link KittyVirtualPlacement}.
+     */
+    private final HashMap<Integer, KittyVirtualPlacement> mKittyVirtualPlacements = new HashMap<>();
+
     /** The handler used to schedule the frames of the kitty graphics protocol image animations. */
     private Handler mKittyAnimationHandler;
 
@@ -537,6 +543,55 @@ public final class TerminalEmulator {
     }
 
 
+
+    /**
+     * A virtual placement of an image transmitted by the kitty graphics protocol, created with the
+     * `U=1` key, which is not drawn at the cursor. Instead, the client prints the unicode placeholder
+     * character {@link TerminalKittyPlaceholder#PLACEHOLDER} in the cells where the image should be
+     * displayed, with the image id encoded in the foreground color and the row and column of the
+     * image cell encoded with diacritics. The image is fit into the {@link #mColumns} x
+     * {@link #mRows} cells of the placement, keeping its aspect ratio, and centered, and each
+     * placeholder cell renders the part of it that it covers.
+     *
+     * Since the placeholders are ordinary text, this works in terminal multiplexers like tmux, which
+     * keep the placeholders in their own screen and redraw them like any other text.
+     *
+     * Only one virtual placement is kept for each image, the most recent one, since the placement
+     * id that can be encoded in the underline color of the placeholders is not supported.
+     *
+     * - https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders
+     */
+    public static final class KittyVirtualPlacement {
+
+        /** The image id of the placement. */
+        public final int mImageId;
+        /** The placement id of the placement. */
+        public final int mPlacementId;
+        /** The number of columns of the placeholder cells that the image is fit into. */
+        public final int mColumns;
+        /** The number of rows of the placeholder cells that the image is fit into. */
+        public final int mRows;
+        /** The left of the source rectangle of the image to display, as defined by the `x` key. */
+        public final int mSourceX;
+        /** The top of the source rectangle of the image to display, as defined by the `y` key. */
+        public final int mSourceY;
+        /** The width of the source rectangle of the image to display, as defined by the `w` key. */
+        public final int mSourceWidth;
+        /** The height of the source rectangle of the image to display, as defined by the `h` key. */
+        public final int mSourceHeight;
+
+        KittyVirtualPlacement(int imageId, int placementId, int columns, int rows,
+                              int sourceX, int sourceY, int sourceWidth, int sourceHeight) {
+            mImageId = imageId;
+            mPlacementId = placementId;
+            mColumns = columns;
+            mRows = rows;
+            mSourceX = sourceX;
+            mSourceY = sourceY;
+            mSourceWidth = sourceWidth;
+            mSourceHeight = sourceHeight;
+        }
+    }
 
     /**
      * A placement of an image transmitted by the kitty graphics protocol on a {@link TerminalBuffer}.
@@ -3093,7 +3148,13 @@ public final class TerminalEmulator {
             }
         }
 
-        if (shouldDisplay && !displayKittyImage(graphics, bitmap)) return;
+        if (shouldDisplay) {
+            if (graphics.isUnicodePlaceholder()) {
+                if (!placeKittyImageVirtually(graphics, imageId, bitmap)) return;
+            } else if (!displayKittyImage(graphics, bitmap)) {
+                return;
+            }
+        }
 
         sendKittyGraphicsResponse(graphics, TerminalKittyGraphics.RESPONSE_OK);
     }
@@ -3112,6 +3173,12 @@ public final class TerminalEmulator {
         }
 
         Bitmap bitmap = image.getBitmap();
+
+        if (graphics.isUnicodePlaceholder()) {
+            if (!placeKittyImageVirtually(graphics, imageId, bitmap)) return;
+            sendKittyGraphicsResponse(graphics, TerminalKittyGraphics.RESPONSE_OK);
+            return;
+        }
 
         // A placement with the same image id and placement id replaces the existing one, which
         // allows a placement to be resized or moved without flicker.
@@ -3219,7 +3286,7 @@ public final class TerminalEmulator {
             case TerminalKittyGraphics.ACTION_TRANSMIT:
             case TerminalKittyGraphics.ACTION_TRANSMIT_AND_DISPLAY:
             case TerminalKittyGraphics.ACTION_DISPLAY:
-                return "ftsvSOopcrCxywhXYN";
+                return "ftsvSOopcrCUxywhXYN";
             case TerminalKittyGraphics.ACTION_DELETE:
                 return "dpxyzfr";
             case TerminalKittyGraphics.ACTION_QUERY:
@@ -3521,6 +3588,87 @@ public final class TerminalEmulator {
     }
 
     /**
+     * Create a virtual placement of an image for the `U=1` key, which is displayed by the unicode
+     * placeholder characters that the client prints instead of at the cursor, see
+     * {@link KittyVirtualPlacement}. The cursor is not moved.
+     *
+     * If the number of columns and rows is not defined by the `c` and `r` keys, then it is
+     * calculated from the size of the image in cells, and if only one of them is defined, then
+     * the other is calculated from the aspect ratio of the image.
+     *
+     * @return Returns {@code true} if the placement was created, otherwise {@code false} and the
+     * error response is sent to the application.
+     */
+    private boolean placeKittyImageVirtually(TerminalKittyGraphics graphics, int imageId, Bitmap image) {
+        if (imageId <= 0) {
+            sendKittyGraphicsResponse(graphics, TerminalKittyGraphics.RESPONSE_EINVAL +
+                ":A virtual placement requires an image id");
+            return false;
+        }
+
+        int x = Math.max(0, graphics.getX());
+        int y = Math.max(0, graphics.getY());
+        int width = graphics.getW();
+        int height = graphics.getH();
+        if (width < 1) width = image.getWidth() - x;
+        if (height < 1) height = image.getHeight() - y;
+        width = Math.min(width, image.getWidth() - x);
+        height = Math.min(height, image.getHeight() - y);
+        if (width < 1 || height < 1) {
+            sendKittyGraphicsResponse(graphics, TerminalKittyGraphics.RESPONSE_EINVAL +
+                ":The source rectangle of the image is not valid");
+            return false;
+        }
+
+        int cellWidth = Math.max(1, mCellWidthPixels);
+        int cellHeight = Math.max(1, mCellHeightPixels);
+        int columns = graphics.getColumns();
+        int rows = graphics.getRows();
+        if (columns < 1 && rows < 1) {
+            columns = (width + cellWidth - 1) / cellWidth;
+            rows = (height + cellHeight - 1) / cellHeight;
+        } else if (columns < 1) {
+            columns = (int) Math.ceil((double) rows * cellHeight * width / height / cellWidth);
+        } else if (rows < 1) {
+            rows = (int) Math.ceil((double) columns * cellWidth * height / width / cellHeight);
+        }
+        columns = Math.max(1, columns);
+        rows = Math.max(1, rows);
+
+        mKittyVirtualPlacements.put(imageId, new KittyVirtualPlacement(imageId, graphics.getPlacementId(),
+            columns, rows, x, y, width, height));
+        return true;
+    }
+
+    /** Delete the virtual placements of an image, or of all images if {@code imageId} is {@code null}. */
+    private void deleteKittyVirtualPlacements(Integer imageId, int placementId) {
+        Iterator<Map.Entry<Integer, KittyVirtualPlacement>> iterator = mKittyVirtualPlacements.entrySet().iterator();
+        while (iterator.hasNext()) {
+            KittyVirtualPlacement placement = iterator.next().getValue();
+            if (imageId != null && placement.mImageId != imageId) continue;
+            if (placementId > 0 && placement.mPlacementId != placementId) continue;
+            iterator.remove();
+        }
+    }
+
+    /**
+     * Get the virtual placement of an image that unicode placeholder characters with the image id
+     * display, or {@code null} if there is none.
+     */
+    public KittyVirtualPlacement getKittyVirtualPlacement(int imageId) {
+        return mKittyVirtualPlacements.get(imageId);
+    }
+
+    /**
+     * Get the {@link Bitmap} of the frame currently displayed by an image transmitted by the kitty
+     * graphics protocol, or {@code null} if no image with the id exists.
+     */
+    public Bitmap getKittyImageBitmap(int imageId) {
+        TerminalKittyImage image = mKittyImages.get(imageId);
+        return image == null ? null : image.getBitmap();
+    }
+
+    /**
      * Get the part of the image defined by the source rectangle as defined by the `x`, `y`, `w`
      * and `h` keys, or the full image if no source rectangle is defined.
      */
@@ -3655,12 +3803,14 @@ public final class TerminalEmulator {
             case TerminalKittyGraphics.DELETE_BY_IMAGE_ID:
                 if (imageId > 0) {
                     deleteKittyPlacements(imageId, placementId, null, null, null, null, null);
+                    deleteKittyVirtualPlacements(imageId, placementId);
                     if (shouldFreeImageData) deleteKittyImage(imageId, /* deletePlacements */ false);
                 }
                 break;
             case TerminalKittyGraphics.DELETE_BY_IMAGE_NUMBER:
                 if (imageId > 0) {
                     deleteKittyPlacements(imageId, placementId, null, null, null, null, null);
+                    deleteKittyVirtualPlacements(imageId, placementId);
                     if (shouldFreeImageData) deleteKittyImage(imageId, /* deletePlacements */ false);
                 }
                 break;
@@ -3851,6 +4001,7 @@ public final class TerminalEmulator {
     }
 
     private boolean isKittyImagePlaced(int imageId) {
+        if (mKittyVirtualPlacements.containsKey(imageId)) return true;
         for (KittyPlacement placement : mKittyPlacements) {
             if (placement.mImageId == imageId) return true;
         }
@@ -3864,6 +4015,9 @@ public final class TerminalEmulator {
         if (imageId <= 0) return;
 
         if (deletePlacements) deleteKittyPlacements(imageId, 0, null, null, null, null, null);
+
+        // A virtual placement cannot display an image whose data is deleted.
+        deleteKittyVirtualPlacements(imageId, 0);
 
         TerminalKittyImage image = mKittyImages.remove(imageId);
         if (image != null) {
@@ -3913,6 +4067,7 @@ public final class TerminalEmulator {
         }
 
         mKittyImages.clear();
+        mKittyVirtualPlacements.clear();
         mKittyImagesSize = 0;
         mKittyImageNumbers.clear();
         mKittyImagesTransient.clear();
