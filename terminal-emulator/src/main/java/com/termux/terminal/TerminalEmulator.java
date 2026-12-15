@@ -3708,7 +3708,8 @@ public final class TerminalEmulator {
                 return;
         }
 
-        sendKittyGraphicsResponse(graphics, TerminalKittyGraphics.RESPONSE_OK);
+        // kitty does not reply to a successful delete, so clients like ranger do not read a reply,
+        // which would otherwise be received by them as typed input.
     }
 
     /**
